@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pandas as pd
 from torch.utils.data import Dataset
-
+from sklearn.model_selection import StratifiedGroupKFold
 
 def read_metadata(path, training=True):
     """Read metadata and return a pandas DataFrame.
@@ -52,8 +52,40 @@ def split_metadata(metadata, seed=42):
     """
     # TODO: Split the data using patient_id as the grouping variable.
     # Hint: Consider sklearn.model_selection.StratifiedGroupKFold.
+
+    splitter = StratifiedGroupKFold(
+        n_splits=5, #split data in 5 folds
+        shuffle=True,
+        random_state=seed,) #split reproducible
+
+    training_indices, validation_indices = next(
+        splitter.split(
+            metadata,
+            metadata["target"],
+            groups=metadata["patient_id"],)) 
+
+    training = metadata.iloc[training_indices].copy()
+    validation = metadata.iloc[validation_indices].copy()
+
     # TODO: Check patient overlap and class distributions.
-    raise NotImplementedError("TODO: implement a patient-level split")
+    training_patients = set(training["patient_id"])
+    validation_patients = set(validation["patient_id"])
+
+    if training_patients.intersection(validation_patients):
+        raise RuntimeError("A patient appears in both splits") #check overlap
+
+    if training["target"].nunique() != 2: #check if train split contain both classes 
+        raise RuntimeError("Training split does not contain both target classes")
+
+    if validation["target"].nunique() != 2: #check if val split contain both classes 
+        raise RuntimeError("Validation split does not contain both target classes")
+
+    if len(training) + len(validation) != len(metadata):
+        raise RuntimeError("The splits do not contain every input row exactly once")
+    
+    return training, validation
+
+
 
 
 def build_transforms(image_size=224, training=True):
