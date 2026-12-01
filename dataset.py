@@ -3,6 +3,7 @@ from pathlib import Path
 import pandas as pd
 from torch.utils.data import Dataset
 from sklearn.model_selection import StratifiedGroupKFold
+from torchvision import transforms
 
 def read_metadata(path, training=True):
     """Read metadata and return a pandas DataFrame.
@@ -91,9 +92,18 @@ def split_metadata(metadata, seed=42):
 def build_transforms(image_size=224, training=True):
     """Return a transform mapping an RGB PIL image to a tensor [3, H, W]."""
     # TODO: Resize the image.
+    transform_steps = [transforms.Resize((image_size, image_size))]
     # TODO: Apply augmentation only during training.
+    if training:
+            transform_steps.append(transforms.RandomHorizontalFlip()) #flips image horizontally with 50% probability
+            transform_steps.append(transforms.RandomVerticalFlip()) #flips image vertically (50% probability)
+            transform_steps.append(transforms.RandomRotation(20)) #rotates image in random angle between -20 and 20 degrees 
+
     # TODO: Convert to a tensor and normalize.
-    raise NotImplementedError("TODO: define image transforms")
+    transform_steps.extend([transforms.ToTensor(),transforms.Normalize(
+            mean=(0.485, 0.456, 0.406), #RGB mean values for normalization
+            std=(0.229, 0.224, 0.225),),])
+    return transforms.Compose(transform_steps)
 
 
 class ISICDataset(Dataset):
