@@ -12,10 +12,34 @@ def read_metadata(path, training=True):
         Test: isic_id
     """
     # TODO: Read the CSV file.
+    metadata = pd.read_csv(path)
     # TODO: Check required columns and missing identifiers.
-    # TODO: Check that training targets contain only 0 and 1.
-    raise NotImplementedError("TODO: read and validate metadata")
+    if training:
+        required_columns = ["isic_id", "patient_id", "target"]
+        identifier_columns = ["isic_id", "patient_id"]
+    else:
+        required_columns = ["isic_id"]
+        identifier_columns = ["isic_id"]
 
+    for column in required_columns:
+        if column not in metadata.columns:
+            raise ValueError(f"Missing required column: {column}")
+
+    for column in identifier_columns:
+        if metadata[column].isna().any():
+            raise ValueError(f"Missing identifier in column: {column}")
+
+
+    
+    # TODO: Check that training targets contain only 0 and 1.
+    if training:
+        if metadata["target"].isna().any():
+            raise ValueError("Training targets contain missing values")
+    
+        for target in metadata["target"]:
+            if target != 0 and target != 1:
+                raise ValueError("Training targets must contain only 0 and 1")
+    return metadata
 
 def split_metadata(metadata, seed=42):
     """Return training and validation DataFrames.
