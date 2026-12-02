@@ -1,0 +1,8 @@
+data/
+*.png
+*.jpg
+*.dcm
+*.nii
+*.nii.gz
+*.csv
+*.hdf5
