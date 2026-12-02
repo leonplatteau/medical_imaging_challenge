@@ -1,13 +1,30 @@
 from torch import nn
 
 
-class SkinLesionClassifier(nn.Module):
-    def __init__(self):
+from torch import nn
+from torchvision import models
+
+
+class SkinLesionClassifier(nn.Module):        
+    def __init__(self, pretrained=True):
         super().__init__()
 
-        # TODO: Define a small CNN or adapt a torchvision backbone.
-        # TODO: Define a classification head with one output per image.
+        # TODO: Define a small CNN or adapt a torchvision backbone (EfficientNet-B0, voorgetraind op ImageNet) ---
+        weights = models.EfficientNet_B0_Weights.DEFAULT if pretrained else None
+        net = models.efficientnet_b0(weights=weights)
 
+        self.backbone = nn.Sequential(
+            net.features,      # convolutieblokken    -> [B, 1280, 7, 7]
+            net.avgpool,       # gemiddelde per kanaal -> [B, 1280, 1, 1]
+            nn.Flatten(1),     # platslaan            -> [B, 1280]
+        )
+        num_features = net.classifier[1].in_features   # = 1280
+
+        # TODO: Define a classification head with one output per image.
+        self.head = nn.Sequential(
+            nn.Dropout(p=0.3),
+            nn.Linear(num_features, 1),  
+        )
         raise NotImplementedError("TODO: define model layers")
 
     def forward(self, images):
@@ -20,9 +37,11 @@ class SkinLesionClassifier(nn.Module):
             Float tensor with shape [B], including when B equals 1.
         """
         # TODO: Extract image features.
+        features = self.backbone(images)   # [B, 3, 224, 224] -> [B, 1280]
         # TODO: Apply the classification head.
+        logits = self.head(features)         # [B, 1280] -> [B, 1]
         # TODO: Return logits with the required shape.
-        #
+        return logits.squeeze(1)             # [B, 1] -> [B]
         # Do not apply sigmoid here when using BCEWithLogitsLoss.
 
         raise NotImplementedError("TODO: implement the forward pass")
@@ -36,7 +55,16 @@ def predict(model, loader, device):
       Each probability must be a finite number in [0, 1].
   """
   # TODO: Enable evaluation mode and disable gradient computation.
+  model.eval()
+  isic_ids = []
+  probabilities = []
+  with torch.no_grad():
+    for batch in loader:
   # TODO: Compute logits and convert them to probabilities.
+        images = batch["image"].to(device)
+        logits = model(images)
+        probs = torch.sigmoid(logits)
   # TODO: Preserve the association between image IDs and predictions.
-
+        isic_ids.extend(batch["isic_id"])
+        probabilities.extend(probs.cpu().numpy())
   raise NotImplementedError("TODO: implement prediction")
