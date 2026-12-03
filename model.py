@@ -21,7 +21,7 @@ class SkinLesionClassifier(nn.Module):
         pretrained: load ImageNet-1k weights (needs internet the first time).
         drop_path: stochastic depth probability (regularisation).
     """
-    def __init__(self):
+    def __init__(self, variant="tiny", pretrained=True, drop_path=0.1):
         super().__init__()
 
         # TODO: Define a small CNN or adapt a torchvision backbone.
@@ -63,7 +63,6 @@ class SkinLesionClassifier(nn.Module):
         """All pretrained parameters (everything except the new head)."""
         head_ids = {id(p) for p in self.head_parameters()}
         return [p for p in self.backbone.parameters() if id(p) not in head_ids]
-        raise NotImplementedError("TODO: define model layers")
 
     def forward(self, images):
         """Return raw logits.
@@ -85,10 +84,10 @@ class SkinLesionClassifier(nn.Module):
 def predict(model, loader, device):
     """Generate predictions.
 
-Returns:
+    Returns:
       A tuple (isic_ids, probabilities) containing aligned lists.
       Each probability must be a finite number in [0, 1].
-  """
+    """
   # TODO: Enable evaluation mode and disable gradient computation.
   # TODO: Compute logits and convert them to probabilities.
   # TODO: Preserve the association between image IDs and predictions.
