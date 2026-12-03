@@ -80,14 +80,10 @@ def train(args):
         pin_memory=True,
     )
 
-    # 6. Model laden en backbone bevriezen
+   # 6. Model laden (bevriezen gebeurt in model.py)
     model = SkinLesionClassifier().to(device)
-
-    for parameter in model.backbone.parameters():
-        parameter.requires_grad = False
-
-    for parameter in model.backbone.fc.parameters():
-        parameter.requires_grad = True
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    print("Trainable parameters:", sum(p.numel() for p in trainable_params))
 
     # 7. Class imbalance verwerken
     negatives = (train_metadata["target"] == 0).sum()
@@ -101,20 +97,13 @@ def train(args):
 
     criterion = torch.nn.BCEWithLogitsLoss(pos_weight=pos_weight)
 
-    optimizer = torch.optim.Adam(
-        model.backbone.fc.parameters(),
-        lr=0.001,
-    )
+    optimizer = torch.optim.Adam(trainable_params, lr=0.001)
 
     use_amp = device.type == "cuda"
     scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
 
     # 8. Eén training epoch
-    print("\nStarting training...")
-
     model.train()
-    model.backbone.eval()
-    model.backbone.fc.train()
 
     train_loss = 0.0
 
@@ -169,11 +158,9 @@ def train(args):
     targets_array = np.array(all_targets)
     probabilities_array = np.array(all_probabilities)
 
-    val_pauc = roc_auc_score(
-        1 - targets_array,
-        probabilities_array,
-        max_fpr=0.20,
-    )
+    max_fpr = 0.2
+    auc = roc_auc_score(1 - targets_array, -probabilities_array, max_fpr=max_fpr)
+    val_pauc = 0.5 * max_fpr**2 + (max_fpr - 0.5 * max_fpr**2) / 0.5 * (auc - 0.5)
 
     print("\nTraining completed!")
     print("Training loss:", round(average_train_loss, 4))

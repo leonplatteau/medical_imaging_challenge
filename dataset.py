@@ -36,7 +36,7 @@ def read_metadata(path, training=True):
 
 
     
-    # TODO: Check that training targets contain only 0 and 1.
+    # TODO: Check that traing targets contain only 0 and 1.
     if training:
         if metadata["target"].isna().any():
             raise ValueError("Training targets contain missing values")
