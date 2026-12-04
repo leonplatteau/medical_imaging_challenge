@@ -51,14 +51,14 @@ def train(args):
     # 4. Datasets
     train_dataset = ISICDataset(
         train_metadata,
-        data_dir / "train-image.hdf5",
+        Path("/kaggle/temp/train-image.hdf5"),
         train_transform,
         training=True,
     )
 
     val_dataset = ISICDataset(
         val_metadata,
-        data_dir / "train-image.hdf5",
+        Path("/kaggle/temp/train-image.hdf5"),
         val_transform,
         training=True,
     )
@@ -68,16 +68,19 @@ def train(args):
         train_dataset,
         batch_size=64,
         shuffle=True,
-        num_workers=2,
+        num_workers=4,
         pin_memory=True,
+        persistent_workers=True,
+        prefetch_factor=4,
     )
-
     val_loader = DataLoader(
         val_dataset,
         batch_size=64,
-        shuffle=False,
-        num_workers=2,
+        shuffle=True,
+        num_workers=4,
         pin_memory=True,
+        persistent_workers=True,
+        prefetch_factor=4,
     )
 
     # 6. Model laden en backbone bevriezen
@@ -134,7 +137,7 @@ def train(args):
 
         train_loss += loss.item()
 
-        if (batch_number + 1) % 100 == 0:
+        if (batch_number + 1) % 10 == 0:
             print(
                 f"Training batch {batch_number + 1}/{len(train_loader)}"
             )
@@ -158,7 +161,7 @@ def train(args):
                 logits = model(images)
                 loss = criterion(logits, targets)
 
-            probabilities = torch.sigmoid(logits)
+            probabilities = torch.sigmoid(logits.float())
 
             val_loss += loss.item()
             all_targets.extend(targets.cpu().numpy())
@@ -168,17 +171,24 @@ def train(args):
 
     targets_array = np.array(all_targets)
     probabilities_array = np.array(all_probabilities)
+    np.save(output_dir / "val_targets.npy", targets_array)
+    np.save(output_dir / "val_probabilities.npy", probabilities_array)
 
-    val_pauc = roc_auc_score(
-        1 - targets_array,
-        probabilities_array,
+    # Labels omkeren EN scores omkeren: benigne wordt de "positieve" klasse
+    sklearn_value = roc_auc_score(
+        1 - targets_array.astype(int),
+        -probabilities_array,
         max_fpr=0.20,
     )
+
+    # Omrekening naar de competitieschaal (0 tot 0,2), zoals de officiële metriek
+    val_pauc = 0.02 + 0.36 * (sklearn_value - 0.5)
 
     print("\nTraining completed!")
     print("Training loss:", round(average_train_loss, 4))
     print("Validation loss:", round(average_val_loss, 4))
     print("Validation pAUC:", round(val_pauc, 4))
+    print("Validation sklearn value:", round(sklearn_value, 4))
 
     # 10. Model opslaan
     checkpoint_path = output_dir / "model.pt"
@@ -231,10 +241,12 @@ def make_submission(args):
 
     test_loader = DataLoader(
         test_dataset,
-        batch_size=64,
-        shuffle=False,
-        num_workers=2,
+            batch_size=64,
+        shuffle=True,
+        num_workers=4,
         pin_memory=True,
+        persistent_workers=True,
+        prefetch_factor=4,
     )
 
     # 3. Voorspellingen maken
