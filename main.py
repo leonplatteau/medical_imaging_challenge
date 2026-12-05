@@ -44,6 +44,12 @@ def train(args):
     print("Training class distribution:")
     print(train_metadata["target"].value_counts())
 
+    # Ondersampling: alle kwaadaardige + 20x zoveel goedaardige (veel sneller)
+    pos = train_metadata[train_metadata["target"] == 1]
+    neg = train_metadata[train_metadata["target"] == 0].sample(n=len(pos) * 20, random_state=42)
+    train_metadata = pd.concat([pos, neg]).sample(frac=1, random_state=42)
+    print("After undersampling:", len(train_metadata))
+
     # 3. Afbeeldingen verkleinen naar 128 x 128
     train_transform = build_transforms(image_size=128, training=True)
     val_transform = build_transforms(image_size=128, training=False)
@@ -81,7 +87,7 @@ def train(args):
     )
 
    # 6. Model laden (bevriezen gebeurt in model.py)
-    model = SkinLesionClassifier().to(device)
+    model = SkinLesionClassifier(freeze_backbone=False).to(device)
     trainable_params = [p for p in model.parameters() if p.requires_grad]
     print("Trainable parameters:", sum(p.numel() for p in trainable_params))
 
@@ -97,7 +103,10 @@ def train(args):
 
     criterion = torch.nn.BCEWithLogitsLoss(pos_weight=pos_weight)
 
-    optimizer = torch.optim.Adam(trainable_params, lr=0.001)
+    optimizer = torch.optim.Adam([
+        {"params": model.backbone.parameters(), "lr": 1e-5},
+        {"params": model.head.parameters(), "lr": 1e-3},
+    ])
 
     use_amp = device.type == "cuda"
     scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
