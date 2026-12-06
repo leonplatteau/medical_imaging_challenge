@@ -84,13 +84,21 @@ def train(args):
     )
 
     # 6. Model laden en backbone bevriezen
-    model = SkinLesionClassifier().to(device)
+    if args.version == "v1":
+        model = SkinLesionClassifier().to(device)
 
-    for parameter in model.backbone.parameters():
-        parameter.requires_grad = False
+        for parameter in model.backbone.parameters():
+            parameter.requires_grad = False
 
-    for parameter in model.backbone.fc.parameters():
-        parameter.requires_grad = True
+        for parameter in model.backbone.fc.parameters():
+            parameter.requires_grad = True
+    else:
+        model = SkinLesionClassifier(
+            variant=args.variant,
+            drop_path=args.drop_path,
+            weights_source=args.weights_source,
+            head_dropout=args.head_dropout,
+        ).to(device)          # backbone blijft ontdooid
 
     # 7. Class imbalance verwerken
     negatives = (train_metadata["target"] == 0).sum()
@@ -104,10 +112,33 @@ def train(args):
 
     criterion = torch.nn.BCEWithLogitsLoss(pos_weight=pos_weight)
 
-    optimizer = torch.optim.Adam(
-        model.backbone.fc.parameters(),
-        lr=0.001,
-    )
+    scheduler = None
+    if args.version == "v1":
+        optimizer = torch.optim.Adam(
+            model.backbone.fc.parameters(),
+            lr=0.001,
+        )
+    else:
+        optimizer = torch.optim.AdamW(
+            model.param_groups(
+                lr_head=args.lr_head,
+                lr_backbone=args.lr_backbone,
+                weight_decay=args.weight_decay,
+                layer_decay=args.layer_decay,
+            )
+        )
+        # warmup (5%) + cosine, per stap. Werkt nu voor 1 epoch; bij een epoch-loop
+        # wordt total_steps = epochs * len(train_loader).
+        total_steps = len(train_loader)
+        warmup_steps = max(1, int(0.05 * total_steps))
+
+        def lr_lambda(step):
+            if step < warmup_steps:
+                return (step + 1) / warmup_steps
+            progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
+            return max(0.01, 0.5 * (1 + math.cos(math.pi * progress)))
+
+        scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
     use_amp = device.type == "cuda"
     scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
@@ -116,8 +147,9 @@ def train(args):
     print("\nStarting training...")
 
     model.train()
-    model.backbone.eval()
-    model.backbone.fc.train()
+    if args.version == "v1":
+        model.backbone.eval()
+        model.backbone.fc.train()
 
     train_loss = 0.0
 
@@ -134,6 +166,8 @@ def train(args):
         scaler.scale(loss).backward()
         scaler.step(optimizer)
         scaler.update()
+        if scheduler is not None:
+            scheduler.step()
 
         train_loss += loss.item()
 
@@ -197,6 +231,8 @@ def train(args):
         {
             "model_state_dict": model.state_dict(),
             "image_size": 128,
+            "model_config": model.config,
+            "version": args.version,
         },
         checkpoint_path,
     )
@@ -217,7 +253,9 @@ def make_submission(args):
         map_location=device,
     )
 
-    model = SkinLesionClassifier().to(device)
+    model = SkinLesionClassifier(
+        **checkpoint.get("model_config", {}), pretrained=False
+    ).to(device)
     model.load_state_dict(checkpoint["model_state_dict"])
     model.eval()
 
@@ -292,6 +330,15 @@ if __name__ == "__main__":
         type=Path,
         default=Path("/kaggle/input/competitions/isic-2024-challenge"),
     )
+    parser.add_argument("--version", choices=["v1", "v2"], default="v1")
+    parser.add_argument("--variant", choices=["tiny", "small", "base"], default="tiny")
+    parser.add_argument("--weights-source", choices=["torchvision", "timm_in22k"], default="timm_in22k")
+    parser.add_argument("--lr-head", type=float, default=1e-3)
+    parser.add_argument("--lr-backbone", type=float, default=1e-4)
+    parser.add_argument("--layer-decay", type=float, default=None)   # bv. 0.8
+    parser.add_argument("--weight-decay", type=float, default=0.05)
+    parser.add_argument("--drop-path", type=float, default=0.1)
+    parser.add_argument("--head-dropout", type=float, default=0.2)
 
     args = parser.parse_args()
 
