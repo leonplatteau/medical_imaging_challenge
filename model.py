@@ -78,7 +78,7 @@ class SkinLesionClassifier(nn.Module):
 
 
     def _build_timm(self, variant, pretrained, drop_path, head_dropout):
-                try:
+        try:
             import timm
         except ImportError as error:
             raise ImportError("timm is not installed (pip install timm)") from error
