@@ -8,12 +8,7 @@ _VARIANTS = {
     "small": models.convnext_small,
     "base": models.convnext_base,
 }
-def _build_timm(self, variant, pretrained, drop_path, head_dropout):
-    try:
-        import timm
-    except ImportError as error:
-        raise ImportError("timm is not installed (pip install timm)") from error
-    name = _TIMM_NAMES[variant]
+
 
 # ConvNeXt met ImageNet-22k pretraining (daarna gefinetuned op ImageNet-1k)
 _TIMM_NAMES = {
@@ -83,9 +78,13 @@ class SkinLesionClassifier(nn.Module):
 
 
     def _build_timm(self, variant, pretrained, drop_path, head_dropout):
-        if timm is None:
-            raise ImportError("timm is not installed (pip install timm)")
-        name = _TIMM_NAMES[variant]
+        def _build_timm(self, variant, pretrained, drop_path, head_dropout):
+            try:
+                import timm
+            except ImportError as error:
+                raise ImportError("timm is not installed (pip install timm)") from error
+            name = _TIMM_NAMES[variant]
+        
         kwargs = dict(num_classes=1, drop_path_rate=drop_path, drop_rate=head_dropout)
         try:
             self.backbone = timm.create_model(name, pretrained=pretrained, **kwargs)
