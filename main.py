@@ -100,7 +100,12 @@ def train(args):
             weights_source=args.weights_source,
             head_dropout=args.head_dropout,
         ).to(device)          # backbone blijft ontdooid
-
+        if args.freeze_backbone:                      # NIEUW: controle-experiment
+            for parameter in model.backbone.parameters():
+                 parameter.requires_grad = False
+        
+            for parameter in model.backbone.fc.parameters():
+                parameter.requires_grad = True
     # 7. Class imbalance verwerken
     negatives = (train_metadata["target"] == 0).sum()
     positives = (train_metadata["target"] == 1).sum()
@@ -152,7 +157,17 @@ def train(args):
         model.backbone.eval()
         model.backbone.fc.train()
 
+    elif args.freeze_backbone:                            # NIEUW
+        model.backbone.eval()                             # geen drop-path in bevroren features
+        model.backbone.fc.train()
+        for module in model.backbone.modules():           # head-dropout moet actief blijven
+            if isinstance(module, torch.nn.Dropout):
+                module.train()
+
     train_loss = 0.0
+    skipped_steps = 0        # NIEUW
+    positives_seen = 0       # NIEUW
+    recent_loss = 0.0        # NIEUW
 
     for batch_number, batch in enumerate(train_loader):
         images = batch["image"].to(device)
@@ -166,16 +181,28 @@ def train(args):
 
         scaler.scale(loss).backward()
         scaler.step(optimizer)
+        scale_before = scaler.get_scale()                 # NIEUW
         scaler.update()
+        if scaler.get_scale() < scale_before:             # NIEUW: scaler halveert bij inf/nan
+            skipped_steps += 1
         if scheduler is not None:
             scheduler.step()
 
-        train_loss += loss.item()
+        loss_value = loss.item()                          # was: train_loss += loss.item()
+        train_loss += loss_value
+        recent_loss += loss_value                         # NIEUW
+        positives_seen += int(targets.sum().item())       # NIEUW
 
         if (batch_number + 1) % 10 == 0:
             print(
                 f"Training batch {batch_number + 1}/{len(train_loader)}"
+                f" | avg loss {train_loss / (batch_number + 1):.4f}"
+                f" | last 10: {recent_loss / 10:.4f}"
+                f" | scale {scaler.get_scale():.0f}"
+                f" | skipped {skipped_steps}"
+                f" | positives seen {positives_seen}"
             )
+            recent_loss = 0.0                             # NIEUW
 
     average_train_loss = train_loss / len(train_loader)
 
@@ -340,6 +367,7 @@ if __name__ == "__main__":
     parser.add_argument("--weight-decay", type=float, default=0.05)
     parser.add_argument("--drop-path", type=float, default=0.1)
     parser.add_argument("--head-dropout", type=float, default=0.2)
+    parser.add_argument("--freeze-backbone", action="store_true")
 
     args = parser.parse_args()
 
