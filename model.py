@@ -8,10 +8,12 @@ _VARIANTS = {
     "small": models.convnext_small,
     "base": models.convnext_base,
 }
-try:
-    import timm
-except ImportError:
-    timm = None
+def _build_timm(self, variant, pretrained, drop_path, head_dropout):
+    try:
+        import timm
+    except ImportError as error:
+        raise ImportError("timm is not installed (pip install timm)") from error
+    name = _TIMM_NAMES[variant]
 
 # ConvNeXt met ImageNet-22k pretraining (daarna gefinetuned op ImageNet-1k)
 _TIMM_NAMES = {
