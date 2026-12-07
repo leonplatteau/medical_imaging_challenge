@@ -44,23 +44,15 @@ def train(args):
     print("Training class distribution:")
     print(train_metadata["target"].value_counts())
 
-    # Ondersampling: alle kwaadaardige + 20x zoveel goedaardige (veel sneller)
-    pos = train_metadata[train_metadata["target"] == 1]
-    neg = train_metadata[train_metadata["target"] == 0].sample(n=len(pos) * 20, random_state=42)
-    train_metadata = pd.concat([pos, neg]).sample(frac=1, random_state=42)
-    print("After undersampling:", len(train_metadata))
+    EPOCHS = 5
+    NEG_RATIO = 20
+    train_all = train_metadata   
 
-    # 3. Afbeeldingen verkleinen naar 128 x 128
-    train_transform = build_transforms(image_size=128, training=True)
-    val_transform = build_transforms(image_size=128, training=False)
+    # 3. Afbeeldingen verkleinen naar 224 x 224 (EfficientNet is voorgetraind op 224 px, en details van rand en kleur blijven beter bewaard.)
+    train_transform = build_transforms(image_size=224, training=True)
+    val_transform = build_transforms(image_size=224, training=False)
 
     # 4. Datasets
-    train_dataset = ISICDataset(
-        train_metadata,
-        data_dir / "train-image.hdf5",
-        train_transform,
-        training=True,
-    )
 
     val_dataset = ISICDataset(
         val_metadata,
@@ -70,13 +62,6 @@ def train(args):
     )
 
     # 5. DataLoaders
-    train_loader = DataLoader(
-        train_dataset,
-        batch_size=64,
-        shuffle=True,
-        num_workers=2,
-        pin_memory=True,
-    )
 
     val_loader = DataLoader(
         val_dataset,
@@ -92,14 +77,7 @@ def train(args):
     print("Trainable parameters:", sum(p.numel() for p in trainable_params))
 
     # 7. Class imbalance verwerken
-    negatives = (train_metadata["target"] == 0).sum()
-    positives = (train_metadata["target"] == 1).sum()
-
-    pos_weight = torch.tensor(
-        [negatives / positives],
-        dtype=torch.float32,
-        device=device,
-    )
+    pos_weight = torch.tensor([float(NEG_RATIO)], device=device)
 
     criterion = torch.nn.BCEWithLogitsLoss(pos_weight=pos_weight)
 
@@ -111,33 +89,36 @@ def train(args):
     use_amp = device.type == "cuda"
     scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
 
-    # 8. Eén training epoch
-    model.train()
+    # 8. Meerdere epochs, elke epoch een nieuwe steekproef goedaardige vlekken
+    for epoch in range(1, EPOCHS + 1):
+        pos = train_all[train_all["target"] == 1]
+        neg = train_all[train_all["target"] == 0].sample(
+            n=len(pos) * NEG_RATIO, random_state=42 + epoch)
+        epoch_meta = pd.concat([pos, neg]).sample(frac=1, random_state=42 + epoch)
 
-    train_loss = 0.0
+        train_loader = DataLoader(
+            ISICDataset(epoch_meta, data_dir / "train-image.hdf5", train_transform, training=True),
+            batch_size=64, shuffle=True, num_workers=2, pin_memory=True,
+        )
 
-    for batch_number, batch in enumerate(train_loader):
-        images = batch["image"].to(device)
-        targets = batch["target"].to(device)
+        model.train()
+        train_loss = 0.0
+        for batch in train_loader:
+            images = batch["image"].to(device)
+            targets = batch["target"].to(device)
 
-        optimizer.zero_grad()
+            optimizer.zero_grad()
+            with torch.cuda.amp.autocast(enabled=use_amp):
+                logits = model(images)
+                loss = criterion(logits, targets)
 
-        with torch.cuda.amp.autocast(enabled=use_amp):
-            logits = model(images)
-            loss = criterion(logits, targets)
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
+            train_loss += loss.item()
 
-        scaler.scale(loss).backward()
-        scaler.step(optimizer)
-        scaler.update()
-
-        train_loss += loss.item()
-
-        if (batch_number + 1) % 100 == 0:
-            print(
-                f"Training batch {batch_number + 1}/{len(train_loader)}"
-            )
-
-    average_train_loss = train_loss / len(train_loader)
+        average_train_loss = train_loss / len(train_loader)
+        print(f"Epoch {epoch}/{EPOCHS}: train loss {average_train_loss:.4f}")
 
     # 9. Validatie
     print("\nStarting validation...")
