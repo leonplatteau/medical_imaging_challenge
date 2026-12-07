@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import torch
 from torch.utils.data import DataLoader
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import roc_curve, auc
 
 from dataset import (
     read_metadata,
@@ -23,6 +23,32 @@ def set_seed(seed=42):
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
 
+def calculate_pauc(y_true, y_prob, min_tpr=0.80):
+    # Keer zowel de labels als de voorspellingen om
+    y_true = 1 - np.asarray(y_true)
+    y_prob = 1 - np.asarray(y_prob)
+
+    # Bereken de ROC-curve
+    fpr, tpr, _ = roc_curve(y_true, y_prob)
+
+    # We berekenen de oppervlakte tot FPR = 0.20
+    max_fpr = 1 - min_tpr
+
+    # Zoek het punt waar FPR = 0.20 wordt bereikt
+    stop = np.searchsorted(fpr, max_fpr, side="right")
+
+    # Interpoleer het laatste punt
+    tpr_at_max_fpr = np.interp(
+        max_fpr,
+        fpr[stop - 1:stop + 1],
+        tpr[stop - 1:stop + 1],
+    )
+
+    partial_fpr = np.append(fpr[:stop], max_fpr)
+    partial_tpr = np.append(tpr[:stop], tpr_at_max_fpr)
+
+    # Ruwe partial AUC volgens de officiële metric
+    return auc(partial_fpr, partial_tpr)
 
 def train(args):
     set_seed(42)
@@ -169,10 +195,10 @@ def train(args):
     targets_array = np.array(all_targets)
     probabilities_array = np.array(all_probabilities)
 
-    val_pauc = roc_auc_score(
-        1 - targets_array,
-        probabilities_array,
-        max_fpr=0.20,
+    val_pauc = calculate_pauc(
+    targets_array,
+    probabilities_array,
+    min_tpr=0.80,
     )
 
     print("\nTraining completed!")
