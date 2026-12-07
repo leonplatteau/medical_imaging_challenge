@@ -33,6 +33,22 @@ def calculate_pauc(y_true, y_prob, min_tpr=0.80):
     return auc(partial_fpr, partial_tpr)
 
 
+class OfficialPaucMetric:
+    def is_max_optimal(self):
+        return True
+
+    def evaluate(self, approxes, target, weight):
+        logits = np.asarray(approxes[0])
+        probabilities = 1 / (1 + np.exp(-logits))
+
+        score = calculate_pauc(target, probabilities)
+
+        return score, 1.0
+
+    def get_final_error(self, error, weight):
+        return error
+
+
 def train_catboost():
     OUTPUT_DIR.mkdir(exist_ok=True)
 
