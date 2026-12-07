@@ -108,7 +108,7 @@ def train_catboost():
         depth=7,
         learning_rate=0.05,
         loss_function="Logloss",
-        eval_metric="AUC",
+        eval_metric=OfficialPaucMetric(),
         auto_class_weights="Balanced",
         random_seed=42,
         verbose=100,
