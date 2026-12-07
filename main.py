@@ -169,11 +169,9 @@ def train(args):
     targets_array = np.array(all_targets)
     probabilities_array = np.array(all_probabilities)
 
-    val_pauc = roc_auc_score(
-        1 - targets_array,
-        probabilities_array,
-        max_fpr=0.20,
-    )
+    max_fpr = 0.2
+    auc = roc_auc_score(1 - targets_array, -probabilities_array, max_fpr=max_fpr)
+    val_pauc = 0.5 * max_fpr**2 + (max_fpr - 0.5 * max_fpr**2) / 0.5 * (auc - 0.5)
 
     print("\nTraining completed!")
     print("Training loss:", round(average_train_loss, 4))

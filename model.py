@@ -1,8 +1,6 @@
-from unittest import loader
 
 import torch
 from torch import device, nn
-from torchgen import model
 from torchvision.models import resnet18, ResNet18_Weights
 
 class SkinLesionClassifier(nn.Module):
