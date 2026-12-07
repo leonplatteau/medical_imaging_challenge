@@ -64,7 +64,7 @@ def train(args):
     # 2. Volledige metadata inlezen en splitsen
     metadata = read_metadata(data_dir / "train-metadata.csv", training=True)
     train_metadata, val_metadata = split_metadata(metadata, seed=42)
-
+    val_metadata["isic_id"].to_csv("outputs/resnet_validation_ids.csv", index=False)
     print("Training images:", len(train_metadata))
     print("Validation images:", len(val_metadata))
     print("Training class distribution:")
