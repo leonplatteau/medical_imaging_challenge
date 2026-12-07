@@ -70,6 +70,7 @@ def train(args):
         shuffle=True,
         num_workers=2,
         pin_memory=True,
+        persistent_workers=True
     )
 
     val_loader = DataLoader(
@@ -78,6 +79,7 @@ def train(args):
         shuffle=False,
         num_workers=2,
         pin_memory=True,
+        persistent_workers=True
     )
 
     # 6. Model laden en backbone bevriezen

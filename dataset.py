@@ -1,5 +1,5 @@
 from pathlib import Path
-
+import os
 import pandas as pd
 from torch.utils.data import Dataset
 from sklearn.model_selection import StratifiedGroupKFold
@@ -131,29 +131,43 @@ class ISICDataset(Dataset):
         self.transform = transform
         self.training = training
 
+        self._h5_file = None
+        self._h5_pid = None
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state["_h5_file"] = None
+        state["_h5_pid"] = None
+        return state
 
     def __len__(self):
         return len(self.metadata)
 
+    def _get_h5_file(self):
+        pid = os.getpid()
 
+        # Open het bestand alleen bij de eerste afbeelding van deze worker.
+        if self._h5_file is None or self._h5_pid != pid:
+            self._h5_file = h5py.File(self.image_path, "r")
+            self._h5_pid = pid
+
+        return self._h5_file
+    
     def __getitem__(self, index):
         row = self.metadata.iloc[index]
-        isic_id = row["isic_id"]
+        isic_id = str(row["isic_id"])
 
         # TODO: Open the HDF5 file using h5py.File.
         # TODO: Read the encoded image bytes using isic_id as the key.
 
-        with h5py.File(self.image_path, "r") as image_file:
-                image_bytes = image_file[isic_id][()]
-
+        image_bytes = self._get_h5_file()[isic_id][()]
         if not isinstance(image_bytes, bytes):
-                image_bytes = image_bytes.tobytes()
+            image_bytes = image_bytes.tobytes()
 
         # Hint: Decode the bytes using io.BytesIO and PIL.Image.
         # TODO: Convert the image to RGB and apply self.transform.
         with Image.open(io.BytesIO(image_bytes)) as pil_image:
                 image = pil_image.convert("RGB")
-
         image = self.transform(image)
         # TODO: Return a dictionary following the contract above.
         item = {"image": image,"isic_id": isic_id}
