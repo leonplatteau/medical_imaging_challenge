@@ -1,5 +1,5 @@
 from pathlib import Path
-
+import os
 import pandas as pd
 from torch.utils.data import Dataset
 from sklearn.model_selection import StratifiedGroupKFold
@@ -130,6 +130,9 @@ class ISICDataset(Dataset):
         self.image_path = Path(image_path)
         self.transform = transform
         self.training = training
+        # HDF5 file wordt pas geopend wanneer een afbeelding nodig is
+        self._h5_file = None
+        self._h5_pid = None
 
 
     def __len__(self):
@@ -143,8 +146,14 @@ class ISICDataset(Dataset):
         # TODO: Open the HDF5 file using h5py.File.
         # TODO: Read the encoded image bytes using isic_id as the key.
 
-        with h5py.File(self.image_path, "r") as image_file:
-                image_bytes = image_file[isic_id][()]
+        # Open het HDF5-bestand één keer per worker
+        if self._h5_file is None or self._h5_pid != os.getpid():
+
+            self._h5_file = h5py.File(self.image_path, "r")
+            self._h5_pid = os.getpid()
+
+        # Lees de afbeelding uit het reeds geopende bestand
+        image_bytes = self._h5_file[isic_id][()]
 
         if not isinstance(image_bytes, bytes):
                 image_bytes = image_bytes.tobytes()
