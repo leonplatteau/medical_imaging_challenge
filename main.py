@@ -64,23 +64,21 @@ def train(args):
     # 2. Volledige metadata inlezen en splitsen
     metadata = read_metadata(data_dir / "train-metadata.csv", training=True)
     train_metadata, val_metadata = split_metadata(metadata, seed=42)
-    val_metadata["isic_id"].to_csv("outputs/resnet_validation_ids.csv", index=False)
+
+    # Bewaar de volledige trainingsset voor nieuwe sampling per epoch
+    train_all = train_metadata.copy()
+
+
     print("Training images:", len(train_metadata))
     print("Validation images:", len(val_metadata))
     print("Training class distribution:")
     print(train_metadata["target"].value_counts())
 
-    # 3. Afbeeldingen verkleinen naar 128 x 128
-    train_transform = build_transforms(image_size=128, training=True)
-    val_transform = build_transforms(image_size=128, training=False)
+    # 3. Afbeeldingen verkleinen naar 224 x 224
+    train_transform = build_transforms(image_size=224, training=True)
+    val_transform = build_transforms(image_size=224, training=False)
 
     # 4. Datasets
-    train_dataset = ISICDataset(
-        train_metadata,
-        data_dir / "train-image.hdf5",
-        train_transform,
-        training=True,
-    )
 
     val_dataset = ISICDataset(
         val_metadata,
@@ -90,13 +88,6 @@ def train(args):
     )
 
     # 5. DataLoaders
-    train_loader = DataLoader(
-        train_dataset,
-        batch_size=64,
-        shuffle=True,
-        num_workers=2,
-        pin_memory=True,
-    )
 
     val_loader = DataLoader(
         val_dataset,
@@ -116,13 +107,10 @@ def train(args):
         parameter.requires_grad = True
 
     # 7. Class imbalance verwerken
-    negatives = (train_metadata["target"] == 0).sum()
-    positives = (train_metadata["target"] == 1).sum()
-
     pos_weight = torch.tensor(
-        [negatives / positives],
-        dtype=torch.float32,
-        device=device,
+    [20.0],
+    dtype=torch.float32,
+    device=device,
     )
 
     criterion = torch.nn.BCEWithLogitsLoss(pos_weight=pos_weight)
@@ -135,89 +123,131 @@ def train(args):
     use_amp = device.type == "cuda"
     scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
 
-    # 8. Eén training epoch
-    print("\nStarting training...")
+    
+    # 8. Meerdere training epochs
+    epochs = 3
+    best_val_pauc = -float("inf")
 
-    model.train()
-    model.backbone.eval()
-    model.backbone.fc.train()
+    use_amp = device.type == "cuda"
+    scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
 
-    train_loss = 0.0
+    for epoch in range(epochs):
+        print(f"\n========== Epoch {epoch + 1}/{epochs} ==========")
+        pos = train_all[train_all["target"] == 1]
 
-    for batch_number, batch in enumerate(train_loader):
-        images = batch["image"].to(device)
-        targets = batch["target"].to(device)
+        neg = train_all[train_all["target"] == 0].sample(
+            n=len(pos) * 20,
+            random_state=42 + epoch,
+        )
 
-        optimizer.zero_grad()
+        epoch_metadata = pd.concat([pos, neg]).sample(
+            frac=1,
+            random_state=42 + epoch,
+        )
 
-        with torch.cuda.amp.autocast(enabled=use_amp):
-            logits = model(images)
-            loss = criterion(logits, targets)
+        train_dataset = ISICDataset(
+            epoch_metadata,
+            data_dir / "train-image.hdf5",
+            train_transform,
+            training=True,
+        )
 
-        scaler.scale(loss).backward()
-        scaler.step(optimizer)
-        scaler.update()
+        train_loader = DataLoader(
+            train_dataset,
+            batch_size=64,
+            shuffle=True,
+            num_workers=2,
+            pin_memory=True,
+        )
+        model.train()
+        model.backbone.eval()
+        model.backbone.fc.train()
 
-        train_loss += loss.item()
+        train_loss = 0.0
 
-        if (batch_number + 1) % 100 == 0:
-            print(
-                f"Training batch {batch_number + 1}/{len(train_loader)}"
-            )
-
-    average_train_loss = train_loss / len(train_loader)
-
-    # 9. Validatie
-    print("\nStarting validation...")
-
-    model.eval()
-    all_targets = []
-    all_probabilities = []
-    val_loss = 0.0
-
-    with torch.no_grad():
-        for batch in val_loader:
+        for batch_number, batch in enumerate(train_loader):
             images = batch["image"].to(device)
             targets = batch["target"].to(device)
+
+            optimizer.zero_grad()
 
             with torch.cuda.amp.autocast(enabled=use_amp):
                 logits = model(images)
                 loss = criterion(logits, targets)
 
-            probabilities = torch.sigmoid(logits)
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
 
-            val_loss += loss.item()
-            all_targets.extend(targets.cpu().numpy())
-            all_probabilities.extend(probabilities.cpu().numpy())
+            train_loss += loss.item()
 
-    average_val_loss = val_loss / len(val_loader)
+            if (batch_number + 1) % 100 == 0:
+                print(
+                    f"Training batch {batch_number + 1}/{len(train_loader)}"
+                )
 
-    targets_array = np.array(all_targets)
-    probabilities_array = np.array(all_probabilities)
+        average_train_loss = train_loss / len(train_loader)
 
-    val_pauc = calculate_pauc(
-    targets_array,
-    probabilities_array,
-    min_tpr=0.80,
-    )
+        # 9. Validatie
+        print("Starting validation...")
 
-    print("\nTraining completed!")
-    print("Training loss:", round(average_train_loss, 4))
-    print("Validation loss:", round(average_val_loss, 4))
-    print("Validation pAUC:", round(val_pauc, 4))
+        model.eval()
+        all_targets = []
+        all_probabilities = []
+        val_loss = 0.0
 
-    # 10. Model opslaan
-    checkpoint_path = output_dir / "model.pt"
+        with torch.no_grad():
+            for batch in val_loader:
+                images = batch["image"].to(device)
+                targets = batch["target"].to(device)
 
-    torch.save(
-        {
-            "model_state_dict": model.state_dict(),
-            "image_size": 128,
-        },
-        checkpoint_path,
-    )
+                with torch.cuda.amp.autocast(enabled=use_amp):
+                    logits = model(images)
+                    loss = criterion(logits, targets)
 
-    print("Model saved:", checkpoint_path)
+                probabilities = torch.sigmoid(logits)
+
+                val_loss += loss.item()
+                all_targets.extend(targets.cpu().numpy())
+                all_probabilities.extend(probabilities.cpu().numpy())
+
+        average_val_loss = val_loss / len(val_loader)
+
+        targets_array = np.array(all_targets)
+        probabilities_array = np.array(all_probabilities)
+
+        val_pauc = calculate_pauc(
+            targets_array,
+            probabilities_array,
+            min_tpr=0.80,
+        )
+
+        print(f"Epoch {epoch + 1} completed!")
+        print("Training loss:", round(average_train_loss, 4))
+        print("Validation loss:", round(average_val_loss, 4))
+        print("Validation pAUC:", round(val_pauc, 4))
+
+        # 10. Beste model opslaan
+        if val_pauc > best_val_pauc:
+            best_val_pauc = val_pauc
+
+            checkpoint_path = output_dir / "model.pt"
+
+            torch.save(
+                {
+                    "model_state_dict": model.state_dict(),
+                    "image_size": 224,
+                    "best_val_pauc": best_val_pauc,
+                    "epoch": epoch + 1,
+                },
+                checkpoint_path,
+            )
+
+            print("Nieuw beste model opgeslagen!")
+
+    print("\nTraining volledig afgerond.")
+    print("Beste validatie-pAUC:", best_val_pauc)
+
 
 
 def make_submission(args):
@@ -307,7 +337,7 @@ if __name__ == "__main__":
         default=Path("/kaggle/input/competitions/isic-2024-challenge"),
     )
 
-    args = parser.parse_args()
+    args, unknown = parser.parse_known_args()
 
     if args.mode == "train":
         train(args)
