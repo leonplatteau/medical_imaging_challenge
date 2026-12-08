@@ -1,7 +1,14 @@
 import argparse
 import random
 from pathlib import Path
-
+import pickle
+from LGBM  import (
+    get_categories,
+    train_metadata_model,
+    predict_metadata_model,
+    rank_average,
+    pauc_above_tpr,
+)
 import numpy as np
 import pandas as pd
 import torch
@@ -44,7 +51,7 @@ def train(args):
     print("Training class distribution:")
     print(train_metadata["target"].value_counts())
 
-    EPOCHS = 5
+    EPOCHS = 10
     NEG_RATIO = 20
     train_all = train_metadata   
 
@@ -170,6 +177,29 @@ def train(args):
 
     print("Model saved:", checkpoint_path)
 
+    # 11. Metadata-model (LightGBM) trainen en combineren met het beeldmodel
+    print("\nTraining metadata model...")
+    categories = get_categories(metadata)
+    tab_train, tab_val = split_metadata(metadata, seed=42)   
+    tab_model = train_metadata_model(tab_train, categories)
+
+    tab_val_all = pd.Series(
+        predict_metadata_model(tab_model, tab_val, categories),
+        index=tab_val["isic_id"].values,
+    )
+    tab_val_preds = tab_val_all.loc[val_metadata["isic_id"].values].values
+    combined = rank_average(probabilities_array, tab_val_preds)
+
+    print("pAUC alleen beeld    :", round(pauc_above_tpr(targets_array, probabilities_array), 4))
+    print("pAUC alleen metadata :", round(pauc_above_tpr(targets_array, tab_val_preds), 4))
+    print("pAUC beeld + metadata:", round(pauc_above_tpr(targets_array, combined), 4))
+
+    # Eindmodel op alle trainingsdata, opslaan voor de submission
+    final_tab_model = train_metadata_model(metadata, categories)
+    with open(output_dir / "metadata_model.pkl", "wb") as f:
+        pickle.dump({"model": final_tab_model, "categories": categories}, f)
+    print("Metadata model saved")
+
 
 def make_submission(args):
     data_dir = Path(args.data_dir)
@@ -235,13 +265,21 @@ def make_submission(args):
     if submission["target"].isna().any():
         raise ValueError("Some test images have no prediction.")
 
-    submission.to_csv(
-        output_dir / "submission.csv",
-        index=False,
+    # 5. Combineren met het metadata-model
+    with open(output_dir / "metadata_model.pkl", "rb") as f:
+        saved = pickle.load(f)
+    tab_test = pd.Series(
+        predict_metadata_model(saved["model"], test_metadata, saved["categories"]),
+        index=test_metadata["isic_id"].values,
+    )
+    submission["target"] = rank_average(
+        submission["target"].values,
+        tab_test.loc[submission["isic_id"].values].values,
     )
 
-    print("Submission saved:", output_dir / "submission.csv")
-
+    submission.to_csv(output_dir / "submission.csv", index=False)
+    submission.to_csv("/kaggle/working/submission.csv", index=False)
+    print("Submission saved (image + metadata)")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
