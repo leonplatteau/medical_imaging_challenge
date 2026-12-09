@@ -1,3 +1,4 @@
+from scipy.stats import rankdata
 import argparse
 import random
 from pathlib import Path
@@ -29,6 +30,14 @@ def set_seed(seed=42):
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
+
+IMAGE_WEIGHT = 0.2   # gewicht van EfficientNet in het ensemble
+
+
+def weighted_rank_average(image_preds, tab_preds, image_weight):
+    r_img = rankdata(np.asarray(image_preds)) / len(image_preds)
+    r_tab = rankdata(np.asarray(tab_preds)) / len(tab_preds)
+    return image_weight * r_img + (1 - image_weight) * r_tab
 
 
 def train(args):
@@ -188,11 +197,12 @@ def train(args):
         index=tab_val["isic_id"].values,
     )
     tab_val_preds = tab_val_all.loc[val_metadata["isic_id"].values].values
-    combined = rank_average(probabilities_array, tab_val_preds)
-
+    
     print("pAUC alleen beeld    :", round(pauc_above_tpr(targets_array, probabilities_array), 4))
     print("pAUC alleen metadata :", round(pauc_above_tpr(targets_array, tab_val_preds), 4))
-    print("pAUC beeld + metadata:", round(pauc_above_tpr(targets_array, combined), 4))
+    for w in [0.0, 0.1, 0.2, 0.3, 0.4, 0.5]:
+        combined = weighted_rank_average(probabilities_array, tab_val_preds, w)
+        print(f"pAUC ensemble ({w:.0%} beeld): {pauc_above_tpr(targets_array, combined):.4f}")
 
     # Eindmodel op alle trainingsdata, opslaan voor de submission
     final_tab_model = train_metadata_model(metadata, categories)
@@ -272,9 +282,10 @@ def make_submission(args):
         predict_metadata_model(saved["model"], test_metadata, saved["categories"]),
         index=test_metadata["isic_id"].values,
     )
-    submission["target"] = rank_average(
+    submission["target"] = weighted_rank_average(
         submission["target"].values,
         tab_test.loc[submission["isic_id"].values].values,
+        IMAGE_WEIGHT,
     )
 
     submission.to_csv(output_dir / "submission.csv", index=False)
