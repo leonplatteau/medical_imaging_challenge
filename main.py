@@ -2,6 +2,7 @@ from scipy.stats import rankdata
 import argparse
 import random
 from pathlib import Path
+from catboost_model import train_catboost_model, predict_catboost_model
 import pickle
 from LGBM  import (
     get_categories,
@@ -32,6 +33,7 @@ def set_seed(seed=42):
     torch.cuda.manual_seed_all(seed)
 
 IMAGE_WEIGHT = 0.2   # gewicht van EfficientNet in het ensemble
+CAT_WEIGHT = 0.3   # gewicht van CatBoost binnen het metadatadeel
 
 
 def weighted_rank_average(image_preds, tab_preds, image_weight):
@@ -179,7 +181,7 @@ def train(args):
     torch.save(
         {
             "model_state_dict": model.state_dict(),
-            "image_size": 128,
+            "image_size": 224,
         },
         checkpoint_path,
     )
@@ -197,18 +199,36 @@ def train(args):
         index=tab_val["isic_id"].values,
     )
     tab_val_preds = tab_val_all.loc[val_metadata["isic_id"].values].values
-    
-    print("pAUC alleen beeld    :", round(pauc_above_tpr(targets_array, probabilities_array), 4))
-    print("pAUC alleen metadata :", round(pauc_above_tpr(targets_array, tab_val_preds), 4))
-    for w in [0.0, 0.1, 0.2, 0.3, 0.4, 0.5]:
-        combined = weighted_rank_average(probabilities_array, tab_val_preds, w)
-        print(f"pAUC ensemble ({w:.0%} beeld): {pauc_above_tpr(targets_array, combined):.4f}")
+
+    # CatBoost (code Rhianna) op dezelfde split
+    print("\nTraining CatBoost...")
+    cat_model = train_catboost_model(tab_train, tab_val, verbose=0)
+    cat_val_all = pd.Series(
+        predict_catboost_model(cat_model, tab_val),
+        index=tab_val["isic_id"].values,
+    )
+    cat_val_preds = cat_val_all.loc[val_metadata["isic_id"].values].values
+    meta_val = weighted_rank_average(cat_val_preds, tab_val_preds, CAT_WEIGHT)
+    print("pAUC EfficientNet:", round(pauc_above_tpr(targets_array, probabilities_array), 4))
+    print("pAUC LightGBM    :", round(pauc_above_tpr(targets_array, tab_val_preds), 4))
+    print("pAUC CatBoost    :", round(pauc_above_tpr(targets_array, cat_val_preds), 4))
+    for cw in [0.0, 0.3, 0.5]:
+        meta_val = weighted_rank_average(cat_val_preds, tab_val_preds, cw)
+        for w in [0.0, 0.2]:
+            combined = weighted_rank_average(probabilities_array, meta_val, w)
+            print(f"CatBoost {cw:.0%} in metadata, beeld {w:.0%}: "
+                  f"{pauc_above_tpr(targets_array, combined):.4f}")
 
     # Eindmodel op alle trainingsdata, opslaan voor de submission
     final_tab_model = train_metadata_model(metadata, categories)
+    final_cat_model = train_catboost_model(metadata, iterations=cat_model["best_iteration"] + 1, verbose=0)    
     with open(output_dir / "metadata_model.pkl", "wb") as f:
-        pickle.dump({"model": final_tab_model, "categories": categories}, f)
-    print("Metadata model saved")
+        pickle.dump({
+            "model": final_tab_model,
+            "categories": categories,
+            "catboost": final_cat_model,
+        }, f)
+    print("Metadata models saved")
 
 
 def make_submission(args):
@@ -282,12 +302,16 @@ def make_submission(args):
         predict_metadata_model(saved["model"], test_metadata, saved["categories"]),
         index=test_metadata["isic_id"].values,
     )
-    submission["target"] = weighted_rank_average(
-        submission["target"].values,
-        tab_test.loc[submission["isic_id"].values].values,
-        IMAGE_WEIGHT,
+    ids = submission["isic_id"].values
+    cat_test = pd.Series(
+        predict_catboost_model(saved["catboost"], test_metadata),
+        index=test_metadata["isic_id"].values,
     )
-
+    meta_test = weighted_rank_average(cat_test.loc[ids].values, tab_test.loc[ids].values, CAT_WEIGHT)    
+    submission["target"] = weighted_rank_average(
+        submission["target"].values, meta_test, IMAGE_WEIGHT
+    )
+    
     submission.to_csv(output_dir / "submission.csv", index=False)
     submission.to_csv("/kaggle/working/submission.csv", index=False)
     print("Submission saved (image + metadata)")

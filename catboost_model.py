@@ -12,6 +12,23 @@ from dataset import read_metadata, split_metadata
 DATA_DIR = Path("data")
 OUTPUT_DIR = Path("outputs")
 
+OUTPUT_DIR.mkdir(exist_ok=True)
+excluded_columns = [
+    "isic_id",
+    "patient_id",
+    "target",
+    "copyright_license",
+    "lesion_id",
+    "iddx_full",
+    "iddx_1",
+    "iddx_2",
+    "iddx_3",
+    "iddx_4",
+    "iddx_5",
+    "mel_mitotic_index",
+    "mel_thick_mm",
+    "tbp_lv_dnn_lesion_confidence",   # NIEUW: tov model Rhianna want staat alleen in train, niet in test
+]
 
 def calculate_pauc(y_true, y_prob, min_tpr=0.80):
     y_true = 1 - np.asarray(y_true)
@@ -48,6 +65,76 @@ class OfficialPaucMetric:
     def get_final_error(self, error, weight):
         return error
 
+def prepare_features(data, feature_columns, categorical_features):
+    """Selecteer de features; ontbrekende categorische waarden -> 'Missing'.
+
+    NIEUW: patientcontext ('ugly duckling') per numerieke kolom.
+    """
+    missing = [c for c in feature_columns if c not in data.columns]
+    if missing:
+        raise ValueError(f"Kolommen ontbreken in de data: {missing}")
+
+    X = data[feature_columns].copy()
+    for column in categorical_features:
+        X[column] = X[column].fillna("Missing").astype(str)
+
+    # Patientcontext: hoe sterk wijkt deze vlek af van de andere vlekken
+    # van dezelfde patient? (z-score per patient)
+    patients = data["patient_id"]
+    numeric_columns = [c for c in feature_columns if c not in categorical_features]
+    for column in numeric_columns:
+        values = pd.to_numeric(X[column], errors="coerce")
+        mean = values.groupby(patients).transform("mean")
+        std = values.groupby(patients).transform("std")
+        X[column + "_patient_z"] = (values - mean) / (std + 1e-6)
+    X["patient_n_lesions"] = patients.groupby(patients).transform("count")
+
+    return X
+
+
+def train_catboost_model(train_data, valid_data=None, iterations=500, verbose=100):   
+    """Train CatBoost met een vast aantal iteraties (voor gebruik vanuit main.py)."""
+    feature_columns = [
+        column for column in train_data.columns
+        if column not in excluded_columns
+    ]
+    categorical_features = train_data[feature_columns].select_dtypes(
+        include=["object", "category"]
+    ).columns.tolist()
+
+    model = CatBoostClassifier(
+        iterations=iterations,
+        depth=7,
+        learning_rate=0.05,
+        loss_function="Logloss",
+        eval_metric=OfficialPaucMetric(),
+        auto_class_weights="Balanced",
+        random_seed=42,
+        verbose=verbose,
+        allow_writing_files=False,
+        thread_count=-1,
+    )
+    model.fit(
+        prepare_features(train_data, feature_columns, categorical_features),
+        train_data["target"],
+        cat_features=categorical_features,
+        eval_set=(prepare_features(valid_data, feature_columns, categorical_features), valid_data["target"]) if valid_data is not None else None,
+        early_stopping_rounds=75 if valid_data is not None else None,
+    )
+    return {
+        "model": model,
+        "feature_columns": feature_columns,
+        "categorical_features": categorical_features,
+        "best_iteration": model.best_iteration_,
+    }
+
+
+def predict_catboost_model(catboost, data):
+    """Kans op kwaadaardig per rij van data (zelfde volgorde)."""
+    X = prepare_features(
+        data, catboost["feature_columns"], catboost["categorical_features"]
+    )
+    return catboost["model"].predict_proba(X)[:, 1]
 
 def train_catboost():
     OUTPUT_DIR.mkdir(exist_ok=True)
@@ -56,23 +143,6 @@ def train_catboost():
     metadata = read_metadata(DATA_DIR / "train-metadata.csv")
     train_data, valid_data = split_metadata(metadata)
 
-    # Kolommen verwijderen die niet als modelinput mogen dienen
-    excluded_columns = [
-        "isic_id",
-        "patient_id",
-        "target",
-        "attribution",
-        "copyright_license",
-        "lesion_id",
-        "iddx_full",
-        "iddx_1",
-        "iddx_2",
-        "iddx_3",
-        "iddx_4",
-        "iddx_5",
-        "mel_mitotic_index",
-        "mel_thick_mm",
-    ]
 
     feature_columns = [
         column for column in metadata.columns

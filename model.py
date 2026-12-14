@@ -10,8 +10,9 @@ class SkinLesionClassifier(nn.Module):
 
         # TODO: Define a small CNN or adapt a torchvision backbone.
         # EfficientNet-B0, voorgetraind op ImageNet
-        weights = models.EfficientNet_B0_Weights.DEFAULT if pretrained else None
-        net = models.efficientnet_b0(weights=weights)
+        net = models.efficientnet_b0(weights=None)
+        if pretrained:
+            net.load_state_dict(torch.load("/kaggle/input/datasets/larsblondeel/efficientnet/efficientnet_b0_rwightman-7f5810bc.pth", map_location="cpu"))  
 
         self.backbone = nn.Sequential(
             net.features,    # convolutieblokken     -> [B, 1280, h, w]

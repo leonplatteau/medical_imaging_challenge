@@ -104,6 +104,7 @@ def build_transforms(image_size=224, training=True):
             transform_steps.append(transforms.RandomRotation(20)) #rotates image in random angle between -20 and 20 degrees 
             transform_steps.append(transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.1)) #light color changes, hue unchanged because red is important
 
+
     # TODO: Convert to a tensor and normalize.
     transform_steps.extend([transforms.ToTensor(),transforms.Normalize(
             mean=(0.485, 0.456, 0.406), #RGB mean values for normalization
