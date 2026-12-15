@@ -36,7 +36,7 @@ def read_metadata(path, training=True):
 
 
     
-    # TODO: Check that training targets contain only 0 and 1.
+    # TODO: Check that traing targets contain only 0 and 1.
     if training:
         if metadata["target"].isna().any():
             raise ValueError("Training targets contain missing values")
@@ -102,6 +102,8 @@ def build_transforms(image_size=224, training=True):
             transform_steps.append(transforms.RandomHorizontalFlip()) #flips image horizontally with 50% probability
             transform_steps.append(transforms.RandomVerticalFlip()) #flips image vertically (50% probability)
             transform_steps.append(transforms.RandomRotation(20)) #rotates image in random angle between -20 and 20 degrees 
+            transform_steps.append(transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.1)) #light color changes, hue unchanged because red is important
+
 
     # TODO: Convert to a tensor and normalize.
     transform_steps.extend([transforms.ToTensor(),transforms.Normalize(

@@ -1,7 +1,16 @@
+from scipy.stats import rankdata
 import argparse
 import random
 from pathlib import Path
-
+from catboost_model import train_catboost_model, predict_catboost_model
+import pickle
+from LGBM  import (
+    get_categories,
+    train_metadata_model,
+    predict_metadata_model,
+    rank_average,
+    pauc_above_tpr,
+)
 import numpy as np
 import pandas as pd
 import torch
@@ -22,6 +31,15 @@ def set_seed(seed=42):
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
+
+IMAGE_WEIGHT = 0.2   # gewicht van EfficientNet in het ensemble
+CAT_WEIGHT = 0.3   # gewicht van CatBoost binnen het metadatadeel
+
+
+def weighted_rank_average(image_preds, tab_preds, image_weight):
+    r_img = rankdata(np.asarray(image_preds)) / len(image_preds)
+    r_tab = rankdata(np.asarray(tab_preds)) / len(tab_preds)
+    return image_weight * r_img + (1 - image_weight) * r_tab
 
 
 def train(args):
@@ -44,17 +62,15 @@ def train(args):
     print("Training class distribution:")
     print(train_metadata["target"].value_counts())
 
-    # 3. Afbeeldingen verkleinen naar 128 x 128
-    train_transform = build_transforms(image_size=128, training=True)
-    val_transform = build_transforms(image_size=128, training=False)
+    EPOCHS = 10
+    NEG_RATIO = 20
+    train_all = train_metadata   
+
+    # 3. Afbeeldingen verkleinen naar 224 x 224 (EfficientNet is voorgetraind op 224 px, en details van rand en kleur blijven beter bewaard.)
+    train_transform = build_transforms(image_size=224, training=True)
+    val_transform = build_transforms(image_size=224, training=False)
 
     # 4. Datasets
-    train_dataset = ISICDataset(
-        train_metadata,
-        data_dir / "train-image.hdf5",
-        train_transform,
-        training=True,
-    )
 
     val_dataset = ISICDataset(
         val_metadata,
@@ -64,13 +80,6 @@ def train(args):
     )
 
     # 5. DataLoaders
-    train_loader = DataLoader(
-        train_dataset,
-        batch_size=64,
-        shuffle=True,
-        num_workers=2,
-        pin_memory=True,
-    )
 
     val_loader = DataLoader(
         val_dataset,
@@ -80,66 +89,54 @@ def train(args):
         pin_memory=True,
     )
 
-    # 6. Model laden en backbone bevriezen
-    model = SkinLesionClassifier().to(device)
-
-    for parameter in model.backbone.parameters():
-        parameter.requires_grad = False
-
-    for parameter in model.backbone.fc.parameters():
-        parameter.requires_grad = True
+   # 6. Model laden (bevriezen gebeurt in model.py)
+    model = SkinLesionClassifier(freeze_backbone=False).to(device)
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    print("Trainable parameters:", sum(p.numel() for p in trainable_params))
 
     # 7. Class imbalance verwerken
-    negatives = (train_metadata["target"] == 0).sum()
-    positives = (train_metadata["target"] == 1).sum()
-
-    pos_weight = torch.tensor(
-        [negatives / positives],
-        dtype=torch.float32,
-        device=device,
-    )
+    pos_weight = torch.tensor([float(NEG_RATIO)], device=device)
 
     criterion = torch.nn.BCEWithLogitsLoss(pos_weight=pos_weight)
 
-    optimizer = torch.optim.Adam(
-        model.backbone.fc.parameters(),
-        lr=0.001,
-    )
+    optimizer = torch.optim.Adam([
+        {"params": model.backbone.parameters(), "lr": 1e-5},
+        {"params": model.head.parameters(), "lr": 1e-3},
+    ])
 
     use_amp = device.type == "cuda"
     scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
 
-    # 8. Eén training epoch
-    print("\nStarting training...")
+    # 8. Meerdere epochs, elke epoch een nieuwe steekproef goedaardige vlekken
+    for epoch in range(1, EPOCHS + 1):
+        pos = train_all[train_all["target"] == 1]
+        neg = train_all[train_all["target"] == 0].sample(
+            n=len(pos) * NEG_RATIO, random_state=42 + epoch)
+        epoch_meta = pd.concat([pos, neg]).sample(frac=1, random_state=42 + epoch)
 
-    model.train()
-    model.backbone.eval()
-    model.backbone.fc.train()
+        train_loader = DataLoader(
+            ISICDataset(epoch_meta, data_dir / "train-image.hdf5", train_transform, training=True),
+            batch_size=64, shuffle=True, num_workers=2, pin_memory=True,
+        )
 
-    train_loss = 0.0
+        model.train()
+        train_loss = 0.0
+        for batch in train_loader:
+            images = batch["image"].to(device)
+            targets = batch["target"].to(device)
 
-    for batch_number, batch in enumerate(train_loader):
-        images = batch["image"].to(device)
-        targets = batch["target"].to(device)
+            optimizer.zero_grad()
+            with torch.cuda.amp.autocast(enabled=use_amp):
+                logits = model(images)
+                loss = criterion(logits, targets)
 
-        optimizer.zero_grad()
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
+            train_loss += loss.item()
 
-        with torch.cuda.amp.autocast(enabled=use_amp):
-            logits = model(images)
-            loss = criterion(logits, targets)
-
-        scaler.scale(loss).backward()
-        scaler.step(optimizer)
-        scaler.update()
-
-        train_loss += loss.item()
-
-        if (batch_number + 1) % 100 == 0:
-            print(
-                f"Training batch {batch_number + 1}/{len(train_loader)}"
-            )
-
-    average_train_loss = train_loss / len(train_loader)
+        average_train_loss = train_loss / len(train_loader)
+        print(f"Epoch {epoch}/{EPOCHS}: train loss {average_train_loss:.4f}")
 
     # 9. Validatie
     print("\nStarting validation...")
@@ -169,11 +166,9 @@ def train(args):
     targets_array = np.array(all_targets)
     probabilities_array = np.array(all_probabilities)
 
-    val_pauc = roc_auc_score(
-        1 - targets_array,
-        probabilities_array,
-        max_fpr=0.20,
-    )
+    max_fpr = 0.2
+    auc = roc_auc_score(1 - targets_array, -probabilities_array, max_fpr=max_fpr)
+    val_pauc = 0.5 * max_fpr**2 + (max_fpr - 0.5 * max_fpr**2) / 0.5 * (auc - 0.5)
 
     print("\nTraining completed!")
     print("Training loss:", round(average_train_loss, 4))
@@ -186,12 +181,54 @@ def train(args):
     torch.save(
         {
             "model_state_dict": model.state_dict(),
-            "image_size": 128,
+            "image_size": 224,
         },
         checkpoint_path,
     )
 
     print("Model saved:", checkpoint_path)
+
+    # 11. Metadata-model (LightGBM) trainen en combineren met het beeldmodel
+    print("\nTraining metadata model...")
+    categories = get_categories(metadata)
+    tab_train, tab_val = split_metadata(metadata, seed=42)   
+    tab_model = train_metadata_model(tab_train, categories)
+
+    tab_val_all = pd.Series(
+        predict_metadata_model(tab_model, tab_val, categories),
+        index=tab_val["isic_id"].values,
+    )
+    tab_val_preds = tab_val_all.loc[val_metadata["isic_id"].values].values
+
+    # CatBoost (code Rhianna) op dezelfde split
+    print("\nTraining CatBoost...")
+    cat_model = train_catboost_model(tab_train, tab_val, verbose=0)
+    cat_val_all = pd.Series(
+        predict_catboost_model(cat_model, tab_val),
+        index=tab_val["isic_id"].values,
+    )
+    cat_val_preds = cat_val_all.loc[val_metadata["isic_id"].values].values
+    meta_val = weighted_rank_average(cat_val_preds, tab_val_preds, CAT_WEIGHT)
+    print("pAUC EfficientNet:", round(pauc_above_tpr(targets_array, probabilities_array), 4))
+    print("pAUC LightGBM    :", round(pauc_above_tpr(targets_array, tab_val_preds), 4))
+    print("pAUC CatBoost    :", round(pauc_above_tpr(targets_array, cat_val_preds), 4))
+    for cw in [0.0, 0.3, 0.5]:
+        meta_val = weighted_rank_average(cat_val_preds, tab_val_preds, cw)
+        for w in [0.0, 0.2]:
+            combined = weighted_rank_average(probabilities_array, meta_val, w)
+            print(f"CatBoost {cw:.0%} in metadata, beeld {w:.0%}: "
+                  f"{pauc_above_tpr(targets_array, combined):.4f}")
+
+    # Eindmodel op alle trainingsdata, opslaan voor de submission
+    final_tab_model = train_metadata_model(metadata, categories)
+    final_cat_model = train_catboost_model(metadata, iterations=cat_model["best_iteration"] + 1, verbose=0)    
+    with open(output_dir / "metadata_model.pkl", "wb") as f:
+        pickle.dump({
+            "model": final_tab_model,
+            "categories": categories,
+            "catboost": final_cat_model,
+        }, f)
+    print("Metadata models saved")
 
 
 def make_submission(args):
@@ -258,13 +295,26 @@ def make_submission(args):
     if submission["target"].isna().any():
         raise ValueError("Some test images have no prediction.")
 
-    submission.to_csv(
-        output_dir / "submission.csv",
-        index=False,
+    # 5. Combineren met het metadata-model
+    with open(output_dir / "metadata_model.pkl", "rb") as f:
+        saved = pickle.load(f)
+    tab_test = pd.Series(
+        predict_metadata_model(saved["model"], test_metadata, saved["categories"]),
+        index=test_metadata["isic_id"].values,
     )
-
-    print("Submission saved:", output_dir / "submission.csv")
-
+    ids = submission["isic_id"].values
+    cat_test = pd.Series(
+        predict_catboost_model(saved["catboost"], test_metadata),
+        index=test_metadata["isic_id"].values,
+    )
+    meta_test = weighted_rank_average(cat_test.loc[ids].values, tab_test.loc[ids].values, CAT_WEIGHT)    
+    submission["target"] = weighted_rank_average(
+        submission["target"].values, meta_test, IMAGE_WEIGHT
+    )
+    
+    submission.to_csv(output_dir / "submission.csv", index=False)
+    submission.to_csv("/kaggle/working/submission.csv", index=False)
+    print("Submission saved (image + metadata)")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
