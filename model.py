@@ -2,6 +2,10 @@ import torch
 from torch import nn
 from torchvision import models
 
+import torch
+from torch import device, nn
+from torchgen import model
+from torchvision.models import resnet18, ResNet18_Weights
 
 class SkinLesionClassifier(nn.Module):
     def __init__(self, pretrained=True, freeze_backbone=True):
